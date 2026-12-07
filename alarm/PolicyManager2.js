@@ -1723,6 +1723,22 @@ class PolicyManager2 {
       + simpleRuleSetMap[type];
   }
 
+  _isPolicyInEffect(policy) {
+    if (policy.cronTime)
+      return scheduler.shouldPolicyBeRunning(policy) > 0;
+    if (this.needDisturbRegister(policy) || this.needAppTimeUsageRegister(policy))
+      return false;
+    if (policy.expire || policy.expireTs)
+      return !policy.willExpireSoon();
+    return true;
+  }
+
+  async _findOtherPolicyInSharedIpSet(policy, set) {
+    const policies = await this.loadActivePoliciesAsync();
+    return policies.find(p => String(p.pid) !== String(policy.pid) && p.target === policy.target
+      && this.getSharedIpSet(p) === set && this._isPolicyInEffect(p));
+  }
+
   generateTaget(policy) {
     let { type, target, protocol, ip, net, port } = policy
     if (!_.isEmpty(target)) return target
@@ -2679,7 +2695,14 @@ class PolicyManager2 {
         } else {
           const set = this.getSharedIpSet(policy);
           if (set) {
-            await Block.unblock(target, set);
+            const holder = await this._findOtherPolicyInSharedIpSet(policy, set).catch(err => {
+              log.error(`Failed to check other policies on ${target} in ${set}, remove it anyway`, err.message);
+              return null;
+            });
+            if (holder)
+              log.info(`Keep ${target} in ${set} for policy ${holder.pid} after unenforcing policy ${pid}`);
+            else
+              await Block.unblock(target, set);
             return;
           }
         }
