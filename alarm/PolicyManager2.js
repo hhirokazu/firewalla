@@ -1703,6 +1703,26 @@ class PolicyManager2 {
     return policy;
   }
 
+  _needsOwnIpSet(policy) {
+    const action = policy.needPolicyDisturb() ? "qos" : (policy.action || "block");
+    return !_.isEmpty(policy.tag) || !_.isEmpty(policy.scope) || !_.isEmpty(policy.guids) || !!policy.parentRgId
+      || !!policy.localPort || !!policy.remotePort || !!policy.owanUUID || !!policy.origDst || !!policy.origDport
+      || ["qos", "route", "alarm", "snat"].includes(action)
+      || (policy.getSeq() !== Constants.RULE_SEQ_REG && !policy.isSecurityBlockPolicy());
+  }
+
+  getSharedIpSet(policy) {
+    const type = policy["i.type"] || policy["type"];
+    const action = policy.action === "app_block" ? "block" : (policy.action || "block");
+    if (!["ip", "net"].includes(type) || !["allow", "block"].includes(action) || this._needsOwnIpSet(policy))
+      return null;
+    const direction = policy.upnp ? "inbound" : policy.direction;
+    return (policy.isSecurityBlockPolicy() ? 'sec_' : '')
+      + (action === "allow" ? 'allow_' : 'block_')
+      + (direction === "inbound" ? "ib_" : (direction === "outbound" ? "ob_" : ""))
+      + simpleRuleSetMap[type];
+  }
+
   generateTaget(policy) {
     let { type, target, protocol, ip, net, port } = policy
     if (!_.isEmpty(target)) return target
@@ -1879,17 +1899,14 @@ class PolicyManager2 {
       case "net": {
         remoteSet4 = Block.getDstSet(pid);
         remoteSet6 = Block.getDstSet6(pid);
-        if (!_.isEmpty(tags) || !_.isEmpty(intfs) || !_.isEmpty(scope) || !_.isEmpty(guids) || parentRgId || localPortSet || remotePortSet || owanUUID || origDst || origDport || action === "qos" || action === "route" || action === "alarm" || action === "snat" || (seq !== Constants.RULE_SEQ_REG && !security)) {
+        if (this._needsOwnIpSet(policy)) {
           await ipset.create(remoteSet4, ruleSetTypeMap[type]);
           await ipset.create(remoteSet6, ruleSetTypeMap[type], true);
           await Block.block(target, Block.getDstSet(pid));
         } else {
-          if (["allow", "block"].includes(action)) {
+          const set = this.getSharedIpSet(policy);
+          if (set) {
             // apply to global without specified src/dst port, directly add to global ip or net allow/block set
-            const set = (security ? 'sec_' : '')
-              + (action === "allow" ? 'allow_' : 'block_')
-              + (direction === "inbound" ? "ib_" : (direction === "outbound" ? "ob_" : ""))
-              + simpleRuleSetMap[type];
             // Block.block will distribute IPv4/IPv6 to corresponding ipset, additional '6' will be added to set name for IPv6 ipset
             await Block.block(target, set);
             return;
@@ -2657,14 +2674,11 @@ class PolicyManager2 {
       case "net": {
         remoteSet4 = Block.getDstSet(pid);
         remoteSet6 = Block.getDstSet6(pid);
-        if (!_.isEmpty(tags) || !_.isEmpty(intfs) || !_.isEmpty(scope) || !_.isEmpty(guids) || parentRgId || localPortSet || remotePortSet || owanUUID || origDst || origDport || action === "qos" || action === "route" || action === "alarm" || action == "snat" || (seq !== Constants.RULE_SEQ_REG && !security)) {
+        if (this._needsOwnIpSet(policy)) {
           await Block.unblock(target, Block.getDstSet(pid));
         } else {
-          if (["allow", "block"].includes(action)) {
-            const set = (security ? 'sec_' : '')
-              + (action === "allow" ? 'allow_' : 'block_')
-              + (direction === "inbound" ? "ib_" : (direction === "outbound" ? "ob_" : ""))
-              + simpleRuleSetMap[type];
+          const set = this.getSharedIpSet(policy);
+          if (set) {
             await Block.unblock(target, set);
             return;
           }
